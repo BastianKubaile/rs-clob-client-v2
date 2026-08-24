@@ -60,8 +60,8 @@ use crate::clob::types::{
 use crate::error::{Error, Kind as ErrorKind, Synchronization};
 use crate::types::{Address, B256, Decimal};
 use crate::{
-    AMOY, POLYGON, Result, Timestamp, ToQueryParams as _, auth, contract_config,
-    derive_proxy_wallet, derive_safe_wallet,
+    AMOY, POLYGON, ResponseWithMetadata, Result, Timestamp, ToQueryParams as _, auth,
+    contract_config, derive_proxy_wallet, derive_safe_wallet,
 };
 
 const ORDER_NAME: Option<Cow<'static, str>> = Some(Cow::Borrowed("Polymarket CTF Exchange"));
@@ -447,6 +447,10 @@ pub struct Config {
     heartbeat_interval: Duration,
 }
 
+#[expect(
+    clippy::derivable_impls,
+    reason = "the heartbeats feature requires a non-derived five-second default"
+)]
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -1877,6 +1881,16 @@ impl<K: Kind> Client<Authenticated<K>> {
     /// trade can be followed via
     /// [`trade_ids`](PostOrderResponse::trade_ids).
     pub async fn post_order(&self, order: SignedOrder) -> Result<PostOrderResponse> {
+        self.post_order_with_metadata(order)
+            .await
+            .map(|response| response.data)
+    }
+
+    /// Posts one signed order and returns its sanitized HTTP metadata.
+    pub async fn post_order_with_metadata(
+        &self,
+        order: SignedOrder,
+    ) -> Result<ResponseWithMetadata<PostOrderResponse>> {
         let defer_exec = order.defer_exec == Some(true);
         let request = self
             .client()
@@ -1885,13 +1899,14 @@ impl<K: Kind> Client<Authenticated<K>> {
             .build()?;
         let headers = self.create_headers(&request).await?;
 
-        let result = crate::request(&self.inner.client, request, Some(headers)).await;
+        let result = crate::request_with_metadata(&self.inner.client, request, Some(headers)).await;
         self.invalidate_version_if_mismatch(&result).await;
-        let response = result?;
+        let mut response = result?;
         if defer_exec {
             return Ok(response);
         }
-        Ok(self.resolve_transaction_hashes(response).await)
+        response.data = self.resolve_transaction_hashes(response.data).await;
+        Ok(response)
     }
 
     /// Posts multiple signed orders to the orderbook in a single request.
@@ -1904,6 +1919,16 @@ impl<K: Kind> Client<Authenticated<K>> {
     ///
     /// Returns an error if any order fails validation or the request fails.
     pub async fn post_orders(&self, orders: Vec<SignedOrder>) -> Result<Vec<PostOrderResponse>> {
+        self.post_orders_with_metadata(orders)
+            .await
+            .map(|response| response.data)
+    }
+
+    /// Posts signed orders and returns their sanitized HTTP metadata.
+    pub async fn post_orders_with_metadata(
+        &self,
+        orders: Vec<SignedOrder>,
+    ) -> Result<ResponseWithMetadata<Vec<PostOrderResponse>>> {
         let defer_exec: Vec<bool> = orders
             .iter()
             .map(|order| order.defer_exec == Some(true))
@@ -1915,14 +1940,15 @@ impl<K: Kind> Client<Authenticated<K>> {
             .build()?;
         let headers = self.create_headers(&request).await?;
 
-        let result = crate::request(&self.inner.client, request, Some(headers)).await;
+        let result = crate::request_with_metadata(&self.inner.client, request, Some(headers)).await;
         self.invalidate_version_if_mismatch(&result).await;
-        let mut responses: Vec<PostOrderResponse> = result?;
+        let mut response: ResponseWithMetadata<Vec<PostOrderResponse>> = result?;
 
         // Resolve all batch entries against a single polling window so a
         // degraded pipeline delays the batch by at most one timeout, not one
         // timeout per matched order.
-        let pending_trade_ids: Vec<String> = responses
+        let pending_trade_ids: Vec<String> = response
+            .data
             .iter()
             .enumerate()
             .filter(|(index, response)| {
@@ -1932,22 +1958,22 @@ impl<K: Kind> Client<Authenticated<K>> {
             .flat_map(|(_, response)| response.trade_ids.iter().cloned())
             .collect();
         if pending_trade_ids.is_empty() {
-            return Ok(responses);
+            return Ok(response);
         }
 
         let resolved_trades = self.wait_for_resolved_trades(&pending_trade_ids).await;
-        for (index, response) in responses.iter_mut().enumerate() {
+        for (index, order_response) in response.data.iter_mut().enumerate() {
             if defer_exec.get(index).copied().unwrap_or(false)
-                || !response.transaction_hashes.is_empty()
+                || !order_response.transaction_hashes.is_empty()
             {
                 continue;
             }
-            let hashes = transaction_hashes_for(&response.trade_ids, &resolved_trades);
+            let hashes = transaction_hashes_for(&order_response.trade_ids, &resolved_trades);
             if !hashes.is_empty() {
-                response.transaction_hashes = hashes;
+                order_response.transaction_hashes = hashes;
             }
         }
-        Ok(responses)
+        Ok(response)
     }
 
     // Polls the given trades until every one reaches a terminal execution
@@ -2066,6 +2092,16 @@ impl<K: Kind> Client<Authenticated<K>> {
     /// Returns an error if the order ID is invalid, the order doesn't exist,
     /// or the request fails.
     pub async fn cancel_order(&self, order_id: &str) -> Result<CancelOrdersResponse> {
+        self.cancel_order_with_metadata(order_id)
+            .await
+            .map(|response| response.data)
+    }
+
+    /// Cancels one order and returns its sanitized HTTP metadata.
+    pub async fn cancel_order_with_metadata(
+        &self,
+        order_id: &str,
+    ) -> Result<ResponseWithMetadata<CancelOrdersResponse>> {
         let request = self
             .client()
             .request(Method::DELETE, format!("{}order", self.host()))
@@ -2073,7 +2109,7 @@ impl<K: Kind> Client<Authenticated<K>> {
             .build()?;
         let headers = self.create_headers(&request).await?;
 
-        crate::request(&self.inner.client, request, Some(headers)).await
+        crate::request_with_metadata(&self.inner.client, request, Some(headers)).await
     }
 
     /// Cancels multiple orders by their order IDs in a single request.
@@ -2086,6 +2122,16 @@ impl<K: Kind> Client<Authenticated<K>> {
     ///
     /// Returns an error if any order ID is invalid or the request fails.
     pub async fn cancel_orders(&self, order_ids: &[&str]) -> Result<CancelOrdersResponse> {
+        self.cancel_orders_with_metadata(order_ids)
+            .await
+            .map(|response| response.data)
+    }
+
+    /// Cancels orders and returns their sanitized HTTP metadata.
+    pub async fn cancel_orders_with_metadata(
+        &self,
+        order_ids: &[&str],
+    ) -> Result<ResponseWithMetadata<CancelOrdersResponse>> {
         let request = self
             .client()
             .request(Method::DELETE, format!("{}orders", self.host()))
@@ -2093,7 +2139,7 @@ impl<K: Kind> Client<Authenticated<K>> {
             .build()?;
         let headers = self.create_headers(&request).await?;
 
-        crate::request(&self.inner.client, request, Some(headers)).await
+        crate::request_with_metadata(&self.inner.client, request, Some(headers)).await
     }
 
     /// Cancels all open orders for the authenticated user.
@@ -2105,13 +2151,22 @@ impl<K: Kind> Client<Authenticated<K>> {
     ///
     /// Returns an error if the request fails.
     pub async fn cancel_all_orders(&self) -> Result<CancelOrdersResponse> {
+        self.cancel_all_orders_with_metadata()
+            .await
+            .map(|response| response.data)
+    }
+
+    /// Cancels every order and returns sanitized HTTP metadata.
+    pub async fn cancel_all_orders_with_metadata(
+        &self,
+    ) -> Result<ResponseWithMetadata<CancelOrdersResponse>> {
         let request = self
             .client()
             .request(Method::DELETE, format!("{}cancel-all", self.host()))
             .build()?;
         let headers = self.create_headers(&request).await?;
 
-        crate::request(&self.inner.client, request, Some(headers)).await
+        crate::request_with_metadata(&self.inner.client, request, Some(headers)).await
     }
 
     /// Attempts to cancel all open orders for a particular [`CancelMarketOrderRequest::market`]
@@ -2120,6 +2175,16 @@ impl<K: Kind> Client<Authenticated<K>> {
         &self,
         request: &CancelMarketOrderRequest,
     ) -> Result<CancelOrdersResponse> {
+        self.cancel_market_orders_with_metadata(request)
+            .await
+            .map(|response| response.data)
+    }
+
+    /// Cancels matching market orders and returns sanitized HTTP metadata.
+    pub async fn cancel_market_orders_with_metadata(
+        &self,
+        request: &CancelMarketOrderRequest,
+    ) -> Result<ResponseWithMetadata<CancelOrdersResponse>> {
         let request = self
             .client()
             .request(
@@ -2130,7 +2195,7 @@ impl<K: Kind> Client<Authenticated<K>> {
             .build()?;
         let headers = self.create_headers(&request).await?;
 
-        crate::request(&self.inner.client, request, Some(headers)).await
+        crate::request_with_metadata(&self.inner.client, request, Some(headers)).await
     }
 
     /// Retrieves a paginated list of trades for the authenticated user.

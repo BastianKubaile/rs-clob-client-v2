@@ -32,6 +32,7 @@ pub enum Kind {
 pub struct Error {
     kind: Kind,
     source: Option<Box<dyn StdError + Send + Sync + 'static>>,
+    response_metadata: Option<Box<crate::ResponseMetadata>>,
     backtrace: Backtrace,
 }
 
@@ -40,6 +41,7 @@ impl Error {
         Self {
             kind,
             source: Some(Box::new(source)),
+            response_metadata: None,
             backtrace: Backtrace::capture(),
         }
     }
@@ -54,6 +56,12 @@ impl Error {
 
     pub fn inner(&self) -> Option<&(dyn StdError + Send + Sync + 'static)> {
         self.source.as_deref()
+    }
+
+    /// Returns sanitized HTTP response metadata when the failure came from a
+    /// completed API response.
+    pub fn response_metadata(&self) -> Option<&crate::ResponseMetadata> {
+        self.response_metadata.as_deref()
     }
 
     pub fn downcast_ref<E: StdError + 'static>(&self) -> Option<&E> {
@@ -81,6 +89,26 @@ impl Error {
             message: message.into(),
         }
         .into()
+    }
+
+    pub(crate) fn status_with_response_metadata<S: Into<String>>(
+        status_code: StatusCode,
+        method: Method,
+        path: String,
+        message: S,
+        response_metadata: crate::ResponseMetadata,
+    ) -> Self {
+        Self {
+            kind: Kind::Status,
+            source: Some(Box::new(Status {
+                status_code,
+                method,
+                path,
+                message: message.into(),
+            })),
+            response_metadata: Some(Box::new(response_metadata)),
+            backtrace: Backtrace::capture(),
+        }
     }
 
     #[must_use]

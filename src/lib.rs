@@ -45,6 +45,49 @@ use crate::types::{Address, address};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Sanitized HTTP response metadata for CLOB rate-limit accounting.
+///
+/// Only the status and the documented rate-limit headers are retained. This
+/// type deliberately does not expose arbitrary headers or response bodies.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct ResponseMetadata {
+    pub status: StatusCode,
+    pub rate_limit_remaining: Option<String>,
+    pub rate_limit_reset: Option<String>,
+    pub rate_limit_tier: Option<String>,
+    pub rate_limit_warning: Option<String>,
+    pub retry_after: Option<String>,
+}
+
+impl ResponseMetadata {
+    fn from_headers(status: StatusCode, headers: &HeaderMap) -> Self {
+        Self {
+            status,
+            rate_limit_remaining: header_value(headers, "poly-ratelimit-remaining"),
+            rate_limit_reset: header_value(headers, "poly-ratelimit-reset"),
+            rate_limit_tier: header_value(headers, "poly-ratelimit-tier"),
+            rate_limit_warning: header_value(headers, "poly-ratelimit-warning"),
+            retry_after: header_value(headers, "retry-after"),
+        }
+    }
+}
+
+/// A decoded API response paired with sanitized HTTP metadata.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct ResponseWithMetadata<T> {
+    pub data: T,
+    pub metadata: ResponseMetadata,
+}
+
+fn header_value(headers: &HeaderMap, name: &'static str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
 /// [`ChainId`] for Polygon mainnet
 pub const POLYGON: ChainId = 137;
 
@@ -260,9 +303,25 @@ impl<T: Serialize> ToQueryParams for T {}
 )]
 async fn request<Response: DeserializeOwned>(
     client: &reqwest::Client,
-    mut request: Request,
+    request: Request,
     headers: Option<HeaderMap>,
 ) -> Result<Response> {
+    request_with_metadata(client, request, headers)
+        .await
+        .map(|response| response.data)
+}
+
+#[cfg(any(
+    feature = "bridge",
+    feature = "clob",
+    feature = "data",
+    feature = "gamma"
+))]
+async fn request_with_metadata<Response: DeserializeOwned>(
+    client: &reqwest::Client,
+    mut request: Request,
+    headers: Option<HeaderMap>,
+) -> Result<ResponseWithMetadata<Response>> {
     let method = request.method().clone();
     let path = request.url().path().to_owned();
 
@@ -272,6 +331,7 @@ async fn request<Response: DeserializeOwned>(
 
     let response = client.execute(request).await?;
     let status_code = response.status();
+    let metadata = ResponseMetadata::from_headers(status_code, response.headers());
 
     #[cfg(feature = "tracing")]
     tracing::Span::current().record("status_code", status_code.as_u16());
@@ -288,22 +348,32 @@ async fn request<Response: DeserializeOwned>(
             "API request failed"
         );
 
-        return Err(Error::status(status_code, method, path, message));
+        return Err(Error::status_with_response_metadata(
+            status_code,
+            method,
+            path,
+            message,
+            metadata,
+        ));
     }
 
     let json_value = response.json::<serde_json::Value>().await?;
     let response_data: Option<Response> = serde_helpers::deserialize_with_warnings(json_value)?;
 
     if let Some(response) = response_data {
-        Ok(response)
+        Ok(ResponseWithMetadata {
+            data: response,
+            metadata,
+        })
     } else {
         #[cfg(feature = "tracing")]
         tracing::warn!(method = %method, path = %path, "API resource not found");
-        Err(Error::status(
+        Err(Error::status_with_response_metadata(
             StatusCode::NOT_FOUND,
             method,
             path,
             "Unable to find requested resource",
+            metadata,
         ))
     }
 }
@@ -311,6 +381,31 @@ async fn request<Response: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reqwest::header::{AUTHORIZATION, HeaderValue};
+
+    #[test]
+    fn response_metadata_retains_only_rate_limit_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert("poly-ratelimit-remaining", HeaderValue::from_static("59"));
+        headers.insert(
+            "poly-ratelimit-reset",
+            HeaderValue::from_static("1787562000"),
+        );
+        headers.insert("poly-ratelimit-tier", HeaderValue::from_static("standard"));
+        headers.insert("poly-ratelimit-warning", HeaderValue::from_static("true"));
+        headers.insert("retry-after", HeaderValue::from_static("0.25"));
+        headers.insert(AUTHORIZATION, HeaderValue::from_static("secret"));
+
+        let metadata = ResponseMetadata::from_headers(StatusCode::TOO_MANY_REQUESTS, &headers);
+
+        assert_eq!(metadata.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(metadata.rate_limit_remaining.as_deref(), Some("59"));
+        assert_eq!(metadata.rate_limit_reset.as_deref(), Some("1787562000"));
+        assert_eq!(metadata.rate_limit_tier.as_deref(), Some("standard"));
+        assert_eq!(metadata.rate_limit_warning.as_deref(), Some("true"));
+        assert_eq!(metadata.retry_after.as_deref(), Some("0.25"));
+        assert!(!format!("{metadata:?}").contains("secret"));
+    }
 
     #[test]
     fn config_contains_80002() {
