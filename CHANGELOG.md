@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- *(clob)* expose HTTP status plus the documented Polymarket rate-limit headers on order and cancel mutation responses without exposing arbitrary headers.
+
 ## [0.9.2](https://github.com/Polymarket/rs-clob-client-v2/compare/v0.9.0...v0.9.2) - 2026-12-02
 
 ### Fixed
