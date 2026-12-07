@@ -335,6 +335,9 @@ pub enum AssetType {
     #[default]
     Collateral,
     Conditional,
+    #[serde(rename = "CONDITIONAL-V2")]
+    #[strum(serialize = "CONDITIONAL-V2")]
+    ConditionalV2,
     /// Unknown asset type from the API (captures the raw value for debugging).
     #[serde(untagged)]
     Unknown(String),
