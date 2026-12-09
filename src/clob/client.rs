@@ -603,6 +603,13 @@ impl<S: State> Client<S> {
         self.inner.builder_fee_rates.clear();
     }
 
+    /// Drops the tick and neg-risk metadata for one token after its book source
+    /// becomes stale. Other markets keep their cached configuration.
+    pub fn invalidate_order_metadata(&self, token_id: U256) {
+        self.inner.tick_sizes.remove(&token_id);
+        self.inner.neg_risk.remove(&token_id);
+    }
+
     /// Pre-populates the tick size cache for a token, avoiding the HTTP call.
     ///
     /// Use this when you already have the tick size data from another source
@@ -899,14 +906,16 @@ impl<S: State> Client<S> {
         let response =
             crate::request::<TickSizeResponse>(&self.inner.client, request, None).await?;
 
-        self.inner
+        let minimum_tick_size = *self
+            .inner
             .tick_sizes
-            .insert(asset_id, response.minimum_tick_size);
+            .entry(asset_id)
+            .or_insert(response.minimum_tick_size);
 
         #[cfg(feature = "tracing")]
         tracing::trace!(asset_id = %asset_id, "cached tick_size");
 
-        Ok(response)
+        Ok(TickSizeResponse { minimum_tick_size })
     }
 
     /// Checks if a market outcome token uses the negative risk (`NegRisk`) adapter.
@@ -938,12 +947,16 @@ impl<S: State> Client<S> {
 
         let response = crate::request::<NegRiskResponse>(&self.inner.client, request, None).await?;
 
-        self.inner.neg_risk.insert(token_id, response.neg_risk);
+        let neg_risk = *self
+            .inner
+            .neg_risk
+            .entry(token_id)
+            .or_insert(response.neg_risk);
 
         #[cfg(feature = "tracing")]
         tracing::trace!(token_id = %token_id, "cached neg_risk");
 
-        Ok(response)
+        Ok(NegRiskResponse { neg_risk })
     }
 
     /// Retrieves the trading fee rate for a CTF token or Polymarket V2 position.
