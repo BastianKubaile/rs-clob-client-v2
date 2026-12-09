@@ -325,8 +325,23 @@ async fn request<Response: DeserializeOwned>(
 ))]
 async fn request_with_metadata<Response: DeserializeOwned>(
     client: &reqwest::Client,
+    request: Request,
+    headers: Option<HeaderMap>,
+) -> Result<ResponseWithMetadata<Response>> {
+    request_with_metadata_observed(client, request, headers, || {}).await
+}
+
+#[cfg(any(
+    feature = "bridge",
+    feature = "clob",
+    feature = "data",
+    feature = "gamma"
+))]
+async fn request_with_metadata_observed<Response: DeserializeOwned>(
+    client: &reqwest::Client,
     mut request: Request,
     headers: Option<HeaderMap>,
+    on_http_start: impl FnOnce() + Send,
 ) -> Result<ResponseWithMetadata<Response>> {
     let method = request.method().clone();
     let path = request.url().path().to_owned();
@@ -335,6 +350,7 @@ async fn request_with_metadata<Response: DeserializeOwned>(
         request.headers_mut().extend(h);
     }
 
+    on_http_start();
     let response = client.execute(request).await?;
     let status_code = response.status();
     let metadata = ResponseMetadata::from_headers(status_code, response.headers());

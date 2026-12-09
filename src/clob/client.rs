@@ -1910,6 +1910,16 @@ impl<K: Kind> Client<Authenticated<K>> {
         &self,
         order: SignedOrder,
     ) -> Result<ResponseWithMetadata<PostOrderResponse>> {
+        self.post_order_with_metadata_observed(order, || {}).await
+    }
+
+    /// Calls `on_http_start` once immediately before the authenticated request
+    /// is handed to the HTTP client. A local preparation error calls no observer.
+    pub async fn post_order_with_metadata_observed(
+        &self,
+        order: SignedOrder,
+        on_http_start: impl FnOnce() + Send,
+    ) -> Result<ResponseWithMetadata<PostOrderResponse>> {
         let defer_exec = order.defer_exec == Some(true);
         let request = self
             .client()
@@ -1918,7 +1928,13 @@ impl<K: Kind> Client<Authenticated<K>> {
             .build()?;
         let headers = self.create_headers(&request).await?;
 
-        let result = crate::request_with_metadata(&self.inner.client, request, Some(headers)).await;
+        let result = crate::request_with_metadata_observed(
+            &self.inner.client,
+            request,
+            Some(headers),
+            on_http_start,
+        )
+        .await;
         self.invalidate_version_if_mismatch(&result).await;
         let mut response = result?;
         if defer_exec {
@@ -1948,6 +1964,16 @@ impl<K: Kind> Client<Authenticated<K>> {
         &self,
         orders: Vec<SignedOrder>,
     ) -> Result<ResponseWithMetadata<Vec<PostOrderResponse>>> {
+        self.post_orders_with_metadata_observed(orders, || {}).await
+    }
+
+    /// Observes the handoff of the entire authenticated batch to the HTTP client.
+    /// Each order in the batch shares the same handoff.
+    pub async fn post_orders_with_metadata_observed(
+        &self,
+        orders: Vec<SignedOrder>,
+        on_http_start: impl FnOnce() + Send,
+    ) -> Result<ResponseWithMetadata<Vec<PostOrderResponse>>> {
         let defer_exec: Vec<bool> = orders
             .iter()
             .map(|order| order.defer_exec == Some(true))
@@ -1959,7 +1985,13 @@ impl<K: Kind> Client<Authenticated<K>> {
             .build()?;
         let headers = self.create_headers(&request).await?;
 
-        let result = crate::request_with_metadata(&self.inner.client, request, Some(headers)).await;
+        let result = crate::request_with_metadata_observed(
+            &self.inner.client,
+            request,
+            Some(headers),
+            on_http_start,
+        )
+        .await;
         self.invalidate_version_if_mismatch(&result).await;
         let mut response: ResponseWithMetadata<Vec<PostOrderResponse>> = result?;
 
